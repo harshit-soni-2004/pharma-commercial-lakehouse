@@ -1,0 +1,250 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: lakehouse-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pass}
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init_dbs.sql:/docker-entrypoint-initdb.d/init_dbs.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lakehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: lakehouse-minio
+    user: "0:0"
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/9000'"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    build:
+      context: .
+      dockerfile: infra/app/Dockerfile
+    container_name: lakehouse-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - .:/app
+    command: python /app/infra/minio/init_buckets.py
+    restart: "no"
+
+  spark-master:
+    build:
+      context: .
+      dockerfile: infra/spark/Dockerfile
+    container_name: lakehouse-spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+    volumes:
+      - .:/app
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  spark-worker:
+    build:
+      context: .
+      dockerfile: infra/spark/Dockerfile
+    container_name: lakehouse-spark-worker
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077 --webui-port 8081 --memory 1500M --cores 2
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+    volumes:
+      - .:/app
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  spark-thrift:
+    build:
+      context: .
+      dockerfile: infra/spark/Dockerfile
+    container_name: lakehouse-spark-thrift
+    depends_on:
+      spark-master:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    command: >
+      /opt/spark/bin/spark-submit
+      --master spark://spark-master:7077
+      --class org.apache.spark.sql.hive.thriftserver.HiveThriftServer2
+      --driver-memory 512m
+      --conf spark.cores.max=1
+      --conf spark.executor.memory=512m
+      --conf spark.sql.hive.thriftServer.singleSession=true
+      --conf hive.server2.thrift.port=10000
+      --conf hive.server2.thrift.bind.host=0.0.0.0
+      local:///opt/spark/jars/spark-hive-thriftserver_2.12-3.5.3.jar
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+    volumes:
+      - .:/app
+    ports:
+      - "10000:10000"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.socket(); s.connect(('localhost', 10000)); s.close()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: infra/app/Dockerfile
+    container_name: lakehouse-mlflow
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+    command: >
+      mlflow server
+      --backend-store-uri postgresql+psycopg2://${POSTGRES_USER:-lakehouse}:${POSTGRES_PASSWORD:-lakehouse_pass}@postgres:5432/${MLFLOW_DB:-mlflow}
+      --default-artifact-root s3://mlflow/
+      --host 0.0.0.0
+      --port 5000
+    ports:
+      - "5000:5000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  dagster-webserver:
+    build:
+      context: .
+      dockerfile: infra/app/Dockerfile
+    container_name: lakehouse-dagster-webserver
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pass}
+      POSTGRES_HOST: postgres
+      DAGSTER_DB: ${DAGSTER_DB:-dagster}
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+    volumes:
+      - .:/app
+      - ./orchestration/dagster.yaml:/opt/dagster/dagster_home/dagster.yaml:ro
+    command: dagster-webserver -h 0.0.0.0 -p 3000 -m orchestration
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:3000/server_info >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  dagster-daemon:
+    build:
+      context: .
+      dockerfile: infra/app/Dockerfile
+    container_name: lakehouse-dagster-daemon
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dagster-webserver:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pass}
+      POSTGRES_HOST: postgres
+      DAGSTER_DB: ${DAGSTER_DB:-dagster}
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+    volumes:
+      - .:/app
+      - ./orchestration/dagster.yaml:/opt/dagster/dagster_home/dagster.yaml:ro
+    command: dagster-daemon run -m orchestration
+    healthcheck:
+      test: ["CMD-SHELL", "dagster-daemon liveness-check || exit 1"]
+      interval: 15s
+      timeout: 20s
+      retries: 6
+      start_period: 60s
+
+  streamlit:
+    build:
+      context: .
+      dockerfile: infra/app/Dockerfile
+    container_name: lakehouse-streamlit
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      MINIO_ENDPOINT: http://minio:9000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - .:/app
+    command: streamlit run /app/dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+    ports:
+      - "8501:8501"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8501/_stcore/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
+  minio_data:
