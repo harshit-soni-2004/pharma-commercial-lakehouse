@@ -5,16 +5,56 @@ storage:
   quarantine_bucket: "s3a://quarantine"
   mlflow_bucket: "s3a://mlflow"
 
+spark:
+  shuffle_partitions: 4
+  max_partition_bytes: "32m"
+
 ingestion:
-  sample_fraction: 0.2
-  synthea_patients: 5000
-  synthea_seed: 42
+  synthea:
+    jar_version: "3.3.0"
+    jar_url: "https://github.com/synthetichealth/synthea/releases/download/v3.3.0/synthea-with-dependencies.jar"
+    jar_path: "/app/data/synthea/synthea-with-dependencies.jar"
+    output_dir: "/app/data/synthea/output"
+    csv_dir: "/app/data/synthea/output/csv"
+    patient_count: 5000
+    seed: 42
+    java_xmx: "1536m"
+    tables:
+      - patients
+      - encounters
+      - conditions
+      - medications
+      - claims
+      - providers
+      - organizations
+      - payers
+      - payer_transitions
+
+  cms_part_d:
+    sample_fraction: 0.2
+    cache_dir: "/app/data/cms_part_d"
+    delete_raw_after_sampling: true
+    datasets: []
+
   openfda:
     base_url: "https://api.fda.gov/drug/event.json"
-    batch_limit: 100
-    max_pages_per_run: 5
-    retry_attempts: 4
+    default_start_date: "20240101"
+    lookback_days: 7
+    page_limit: 999
+    retry_attempts: 5
     backoff_seconds: 2.0
+    timeout_seconds: 30
+    drugs:
+      - ATORVASTATIN
+      - METFORMIN
+      - LISINOPRIL
+      - AMLODIPINE
+      - OMEPRAZOLE
+      - SIMVASTATIN
+      - LOSARTAN
+      - GABAPENTIN
+      - METOPROLOL
+      - ALBUTEROL
 
 quality:
   quarantine_threshold: 0.05

@@ -1,4 +1,4 @@
-.PHONY: up down logs ps smoke-test ingest silver gold test train dashboard lint
+.PHONY: up down logs ps smoke-test synthea ingest-synthea ingest-cms ingest silver gold test train dashboard lint
 
 COMPOSE := docker compose
 APP_EXEC := $(COMPOSE) exec -T dagster-webserver
@@ -22,9 +22,18 @@ smoke-test:
 		--master spark://spark-master:7077 \
 		/app/infra/scripts/smoke_test_delta.py
 
-ingest:
+synthea:
+	$(COMPOSE) stop mlflow streamlit dagster-webserver dagster-daemon spark-thrift || true
+	$(COMPOSE) --profile tools run --rm synthea
+	$(COMPOSE) up -d --wait
+
+ingest-synthea:
 	$(SPARK_EXEC) /opt/spark/bin/spark-submit --master spark://spark-master:7077 /app/ingestion/synthea/ingest_synthea.py
+
+ingest-cms:
 	$(SPARK_EXEC) /opt/spark/bin/spark-submit --master spark://spark-master:7077 /app/ingestion/cms_part_d/ingest_cms_part_d.py
+
+ingest: ingest-synthea ingest-cms
 	$(SPARK_EXEC) /opt/spark/bin/spark-submit --master spark://spark-master:7077 /app/ingestion/openfda_faers/ingest_faers.py
 
 silver:

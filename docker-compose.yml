@@ -61,7 +61,7 @@ services:
       context: .
       dockerfile: infra/spark/Dockerfile
     container_name: lakehouse-spark-master
-    mem_limit: 896m
+    mem_limit: 1280m
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
     environment:
       SPARK_DAEMON_MEMORY: 256m
@@ -256,6 +256,22 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  synthea:
+    build:
+      context: .
+      dockerfile: infra/app/Dockerfile
+    container_name: lakehouse-synthea
+    profiles: ["tools"]
+    mem_limit: 2048m
+    environment:
+      SYNTHEA_PATIENT_COUNT: ${SYNTHEA_PATIENT_COUNT:-5000}
+      SYNTHEA_SEED: ${SYNTHEA_SEED:-42}
+      SYNTHEA_JAVA_XMX: ${SYNTHEA_JAVA_XMX:-1536m}
+    volumes:
+      - .:/app
+    command: python /app/ingestion/synthea/generate_synthea.py
+    restart: "no"
 
 volumes:
   postgres_data:

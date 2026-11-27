@@ -32,5 +32,21 @@ This document logs all key technical decisions, tradeoffs, and any deviations fr
 - **Decision:** Set `spark-thrift` healthcheck `start_period: 120s`, `interval: 10s`, `retries: 15`.
 - **Rationale:** Observed on cold start that initializing the embedded Derby Hive Metastore takes ~140s before `HiveThriftServer2` binds port `10000`. A `20s` `start_period` caused premature unhealthy status 1 second before startup completed.
 
+## 6. Phase 2 Memory Budget & Synthea Generation (`v3.3.0`)
+- **Decision:** Raise `spark-master` `mem_limit` from `896m` to `1280m` (1.25 GiB) so `spark-submit` driver (`512m`) + Spark master daemon (`256m`) never OOMs. Keep `dagster-webserver` at `512m` (total always-on stack = **6.25 GiB / 6,400 MiB**).
+- **Synthea `tools` profile:** Run Synthea as a one-off `synthea` service (`profiles: ["tools"]`, `mem_limit: 2048m`, `-Xmx1536m`). Because always-on (6.25 GiB) + Synthea (2 GiB) exceeds Docker Desktop's 7.76 GiB VM, `make synthea` runs before `make up` or stops `mlflow`, `streamlit`, `dagster-webserver`, `dagster-daemon`, and `spark-thrift` first.
+- **Pinned Artifact:** `synthea-with-dependencies.jar` **v3.3.0** (`182,655,376` bytes, SHA-256: `8ba04f7d73abadd5a377e41edf24c5c83935a1cb07c6d982cd5db731ef1cf445`). Baseline 1,000-patient generation (`seed=42`) completed in `208.4s`.
+
+## 7. Source Linkage, Conformed Dimensions & Known Limitations
+- **No Provider Join Across Sources:** Synthea `provider_id` values are synthetic UUIDs and do **not** join to CMS Medicare Part D `Prscrbr_NPI`. Therefore, Gold models keep two distinct provider dimensions: `dim_provider_clinical` (from Synthea) and `dim_prescriber` (from CMS NPI).
+- **Conformed Dimensions Only:** Cross-source linkage is strictly via **Drug** (normalized generic name) and **Geography** (US state abbreviation).
+- **Source-to-Target Mapping:**
+  - **Synthea EHR:** `dim_patient`, `dim_payer`, `dim_provider_clinical`, `fact_claims`
+  - **CMS Medicare Part D:** `dim_prescriber`, `fact_prescriptions`
+  - **openFDA FAERS:** `fact_adverse_events`
+- **Phase 4 Referential Integrity (RI) Scope:** RI checks validate within each source's boundary (`synthea_claims -> synthea_patients / synthea_providers / synthea_payers`; `cms_part_d -> valid NPI / drug`; `faers -> safetyreportid / drug`), rather than enforcing cross-source provider FKs.
+- **Known Limitation (Drug Name Matching):** Synthea-to-CMS drug name matching is partial because Synthea uses RxNorm/clinical descriptions (with dosage/form) while CMS uses brand/generic strings. Silver will normalize generic names and explicitly log the match rate.
+
+
 
 
