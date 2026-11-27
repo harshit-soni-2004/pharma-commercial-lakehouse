@@ -33,9 +33,17 @@ This document logs all key technical decisions, tradeoffs, and any deviations fr
 - **Rationale:** Observed on cold start that initializing the embedded Derby Hive Metastore takes ~140s before `HiveThriftServer2` binds port `10000`. A `20s` `start_period` caused premature unhealthy status 1 second before startup completed.
 
 ## 6. Phase 2 Memory Budget & Synthea Generation (`v3.3.0`)
-- **Decision:** Raise `spark-master` `mem_limit` from `896m` to `1280m` (1.25 GiB) so `spark-submit` driver (`512m`) + Spark master daemon (`256m`) never OOMs. Keep `dagster-webserver` at `512m` (total always-on stack = **6.25 GiB / 6,400 MiB**).
+- **Decision:** Raise `spark-master` `mem_limit` from `896m` to `1280m` (1.25 GiB) so `spark-submit` driver (`512m`) + Spark master daemon (`256m`) never OOMs. Confirmed `dagster-webserver` `mem_limit` is `512m` (total always-on stack = **6.25 GiB / 6,400 MiB**: `postgres: 256m`, `minio: 384m`, `spark-master: 1280m`, `spark-worker: 1536m`, `spark-thrift: 768m`, `mlflow: 768m`, `dagster-webserver: 512m`, `dagster-daemon: 512m`, `streamlit: 384m`).
 - **Synthea `tools` profile:** Run Synthea as a one-off `synthea` service (`profiles: ["tools"]`, `mem_limit: 2048m`, `-Xmx1536m`). Because always-on (6.25 GiB) + Synthea (2 GiB) exceeds Docker Desktop's 7.76 GiB VM, `make synthea` runs before `make up` or stops `mlflow`, `streamlit`, `dagster-webserver`, `dagster-daemon`, and `spark-thrift` first.
-- **Pinned Artifact:** `synthea-with-dependencies.jar` **v3.3.0** (`182,655,376` bytes, SHA-256: `8ba04f7d73abadd5a377e41edf24c5c83935a1cb07c6d982cd5db731ef1cf445`). Baseline 1,000-patient generation (`seed=42`) completed in `208.4s`.
+- **Pinned Artifact & Reference Date Policy:** `synthea-with-dependencies.jar` **v3.3.0** (`182,655,376` bytes, SHA-256: `8ba04f7d73abadd5a377e41edf24c5c83935a1cb07c6d982cd5db731ef1cf445`). Baseline 1,000-patient generation (`seed=42`) completed in `208.4s`; 5,000-patient generation completed in `837.69s`. Synthea's reference date is **not fixed** (wall-clock date at generation time is used), so `make synthea` is a **one-time generation step**—regenerating on a later calendar date produces new patient/encounter IDs and dates, which would append new rows on subsequent `make ingest`.
+
+## 8. CMS Medicare Part D (`source: local`) & Manifest
+- **Decision:** Use `source: local` mode in `config/pipeline.yaml` (`filename -> data_year` mapping under `data/cms_part_d/`), because `data.cms.gov` enforces Akamai bot/WAF protection (`HTTP 403 Access Denied`) against automated `requests`/`curl` clients. We intentionally do not use third-party HuggingFace mirrors to preserve official provenance.
+- **Sampling & Hashing:** Stream line-by-line in O(1) memory, filter deterministically by `sha256(Prscrbr_NPI)` modulo 1000 (`sample_fraction: 0.2`) so the same prescribers are retained across both years, include `data_year` in `_row_hash`, and delete raw CSVs after sampling when `delete_raw_after_sampling: true`.
+- **Retrieval Manifest (to be populated upon local download):**
+  - Source page: `https://data.cms.gov/provider-summary-by-type-of-service/medicare-part-d-prescribers/medicare-part-d-prescribers-by-provider-and-drug`
+  - Retrieval date: *(pending browser download)*
+  - Files & SHA-256: *(pending browser download)*
 
 ## 7. Source Linkage, Conformed Dimensions & Known Limitations
 - **No Provider Join Across Sources:** Synthea `provider_id` values are synthetic UUIDs and do **not** join to CMS Medicare Part D `Prscrbr_NPI`. Therefore, Gold models keep two distinct provider dimensions: `dim_provider_clinical` (from Synthea) and `dim_prescriber` (from CMS NPI).

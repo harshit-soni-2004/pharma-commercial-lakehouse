@@ -31,16 +31,25 @@ ingestion:
       - payer_transitions
 
   cms_part_d:
+    source: "local"
     sample_fraction: 0.2
     cache_dir: "/app/data/cms_part_d"
     delete_raw_after_sampling: true
-    datasets: []
+    files: []
+    # Example local mapping (filename -> data_year):
+    # files:
+    #   - filename: "MUP_DPR_RY25_P04_V10_DY23_NPIBN.csv"
+    #     data_year: "2023"
+    #   - filename: "MUP_DPR_RY24_P04_V10_DY22_NPIBN.csv"
+    #     data_year: "2022"
 
   openfda:
     base_url: "https://api.fda.gov/drug/event.json"
-    default_start_date: "20240101"
+    start_date: "20240101"
+    end_date: "20240110"
     lookback_days: 7
     page_limit: 999
+    min_request_interval_sec: 0.35
     retry_attempts: 5
     backoff_seconds: 2.0
     timeout_seconds: 30
@@ -55,6 +64,16 @@ ingestion:
       - GABAPENTIN
       - METOPROLOL
       - ALBUTEROL
+      - HYDROCHLOROTHIAZIDE
+      - SERTRALINE
+      - FUROSEMIDE
+      - FLUTICASONE
+      - ROSUVASTATIN
+      - ESCITALOPRAM
+      - MONTELUKAST
+      - PANTOPRAZOLE
+      - TRAZODONE
+      - CLOPIDOGREL
 
 quality:
   quarantine_threshold: 0.05

@@ -67,6 +67,7 @@ services:
       SPARK_DAEMON_MEMORY: 256m
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      OPENFDA_API_KEY: ${OPENFDA_API_KEY:-}
     volumes:
       - .:/app
     ports:
@@ -92,6 +93,7 @@ services:
       SPARK_DAEMON_MEMORY: 256m
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      OPENFDA_API_KEY: ${OPENFDA_API_KEY:-}
     volumes:
       - .:/app
     ports:

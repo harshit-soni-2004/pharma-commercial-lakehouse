@@ -43,7 +43,8 @@ gold:
 	$(APP_EXEC) dbt build --project-dir /app/dbt_project --profiles-dir /app/dbt_project
 
 test:
-	$(APP_EXEC) pytest /app/tests
+	$(APP_EXEC) pytest /app/tests/unit
+	$(SPARK_EXEC) pytest -m integration /app/tests/integration
 
 train:
 	$(APP_EXEC) python /app/ml/feature_engineering.py

@@ -34,7 +34,8 @@ RUN pip install --no-cache-dir \
     boto3>=1.34.0 \
     requests>=2.31.0 \
     pyyaml>=6.0.1 \
-    pydantic>=2.7.0
+    pydantic>=2.7.0 \
+    pytest>=8.3.0
 
 COPY infra/spark/spark-defaults.conf ${SPARK_HOME}/conf/spark-defaults.conf
 

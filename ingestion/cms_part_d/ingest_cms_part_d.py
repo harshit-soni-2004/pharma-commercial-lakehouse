@@ -114,14 +114,15 @@ def main() -> None:
 
     bronze_bucket = pipeline_cfg["storage"]["bronze_bucket"].rstrip("/")
     cms_cfg = pipeline_cfg["ingestion"]["cms_part_d"]
+    source_mode = cms_cfg.get("source", "local")
     sample_fraction = float(cms_cfg.get("sample_fraction", 0.2))
     cache_dir = Path(cms_cfg.get("cache_dir", "/app/data/cms_part_d"))
     delete_raw = bool(cms_cfg.get("delete_raw_after_sampling", True))
-    datasets: list[dict[str, str]] = cms_cfg.get("datasets", [])
+    datasets: list[dict[str, str]] = cms_cfg.get("files") or cms_cfg.get("datasets") or []
 
     if not datasets:
         raise ValueError(
-            "No CMS Part D datasets configured in config/pipeline.yaml (ingestion.cms_part_d.datasets)."
+            "No CMS Part D files configured in config/pipeline.yaml (ingestion.cms_part_d.files)."
         )
 
     spark_cfg = pipeline_cfg.get("spark", {})
@@ -138,8 +139,16 @@ def main() -> None:
     try:
         for ds in datasets:
             year = str(ds["data_year"])
-            source = ds.get("local_path") or ds["url"]
-            raw_cache = cache_dir / f"raw_{year}.csv"
+            if source_mode == "local":
+                filename = ds.get("filename") or ds.get("local_path")
+                if not filename:
+                    raise ValueError(f"Missing 'filename' for CMS Part D year {year}")
+                raw_path = Path(filename) if Path(filename).is_absolute() else cache_dir / filename
+                source = str(raw_path)
+                raw_cache = raw_path
+            else:
+                source = ds.get("local_path") or ds["url"]
+                raw_cache = cache_dir / f"raw_{year}.csv"
             sampled_path = cache_dir / f"sampled_{year}.csv"
 
             sample_stats = stream_and_sample_csv(
