@@ -16,7 +16,7 @@ End-to-end, production-style Data Engineering & Data Science platform running lo
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
-| Phase 1 | Foundation (Docker Compose, MinIO, Spark, Dagster, MLflow, Streamlit, Delta smoke test) | In Progress |
+| Phase 1 | Foundation (Docker Compose, MinIO, Spark, Dagster, MLflow, Streamlit, Delta smoke test) | Done |
 | Phase 2 | Bronze Ingestion (Synthea EHR, CMS Part D, openFDA FAERS) | Pending |
 | Phase 3 | Silver Cleansing & SCD Type 2 | Pending |
 | Phase 4 | Data Quality & Quarantine DLQ | Pending |

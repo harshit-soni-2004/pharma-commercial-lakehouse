@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:15-alpine
     container_name: lakehouse-postgres
+    mem_limit: 256m
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pass}
@@ -20,6 +21,7 @@ services:
   minio:
     image: cgr.dev/chainguard/minio:latest
     container_name: lakehouse-minio
+    mem_limit: 384m
     user: "0:0"
     command: server /data --console-address ":9001"
     environment:
@@ -41,6 +43,7 @@ services:
       context: .
       dockerfile: infra/app/Dockerfile
     container_name: lakehouse-minio-init
+    mem_limit: 256m
     depends_on:
       minio:
         condition: service_healthy
@@ -58,8 +61,10 @@ services:
       context: .
       dockerfile: infra/spark/Dockerfile
     container_name: lakehouse-spark-master
+    mem_limit: 896m
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
     environment:
+      SPARK_DAEMON_MEMORY: 256m
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
     volumes:
@@ -78,11 +83,13 @@ services:
       context: .
       dockerfile: infra/spark/Dockerfile
     container_name: lakehouse-spark-worker
+    mem_limit: 1536m
     depends_on:
       spark-master:
         condition: service_healthy
-    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077 --webui-port 8081 --memory 1500M --cores 2
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077 --webui-port 8081 --memory 1280M --cores 2
     environment:
+      SPARK_DAEMON_MEMORY: 256m
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
     volumes:
@@ -100,6 +107,7 @@ services:
       context: .
       dockerfile: infra/spark/Dockerfile
     container_name: lakehouse-spark-thrift
+    mem_limit: 768m
     depends_on:
       spark-master:
         condition: service_healthy
@@ -127,14 +135,15 @@ services:
       test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.socket(); s.connect(('localhost', 10000)); s.close()\""]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 20s
+      retries: 15
+      start_period: 120s
 
   mlflow:
     build:
       context: .
       dockerfile: infra/app/Dockerfile
     container_name: lakehouse-mlflow
+    mem_limit: 768m
     depends_on:
       postgres:
         condition: service_healthy
@@ -163,6 +172,7 @@ services:
       context: .
       dockerfile: infra/app/Dockerfile
     container_name: lakehouse-dagster-webserver
+    mem_limit: 512m
     depends_on:
       postgres:
         condition: service_healthy
@@ -195,6 +205,7 @@ services:
       context: .
       dockerfile: infra/app/Dockerfile
     container_name: lakehouse-dagster-daemon
+    mem_limit: 512m
     depends_on:
       postgres:
         condition: service_healthy
@@ -226,6 +237,7 @@ services:
       context: .
       dockerfile: infra/app/Dockerfile
     container_name: lakehouse-streamlit
+    mem_limit: 384m
     depends_on:
       minio-init:
         condition: service_completed_successfully
