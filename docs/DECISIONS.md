@@ -56,6 +56,7 @@ This document logs all key technical decisions, tradeoffs, and any deviations fr
   - **CMS Medicare Part D:** `dim_prescriber`, `fact_prescriptions`
   - **openFDA FAERS:** `fact_adverse_events`
 - **Phase 4 Referential Integrity (RI) Scope:** RI checks validate within each source's boundary (`synthea_claims -> synthea_patients / synthea_providers / synthea_payers`; `cms_part_d -> valid NPI / drug`; `faers -> safetyreportid / drug`), rather than enforcing cross-source provider FKs.
+- **Single-Writer Concurrency Assumption:** Bronze loads (`left_anti` + `append`) assume a single writer per table; Dagster schedules and sensors must not overlap concurrent runs targeting the same Bronze table.
 - **Known Limitation (Drug Name Matching):** Synthea-to-CMS drug name matching is partial because Synthea uses RxNorm/clinical descriptions (with dosage/form) while CMS uses brand/generic strings. Silver will normalize generic names and explicitly log the match rate.
 
 
