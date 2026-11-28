@@ -115,7 +115,7 @@ def main() -> None:
     bronze_bucket = pipeline_cfg["storage"]["bronze_bucket"].rstrip("/")
     cms_cfg = pipeline_cfg["ingestion"]["cms_part_d"]
     source_mode = cms_cfg.get("source", "local")
-    sample_fraction = float(cms_cfg.get("sample_fraction", 0.2))
+    sample_fraction = float(cms_cfg.get("sample_fraction", 0.02))
     cache_dir = Path(cms_cfg.get("cache_dir", "/app/data/cms_part_d"))
     delete_raw = bool(cms_cfg.get("delete_raw_after_sampling", True))
     datasets: list[dict[str, str]] = cms_cfg.get("files") or cms_cfg.get("datasets") or []

@@ -19,6 +19,10 @@ ingestion:
     patient_count: 5000
     seed: 42
     java_xmx: "1536m"
+    chunk_size: 100000
+    chunk_tables:
+      - claims
+      - encounters
     tables:
       - patients
       - encounters
@@ -32,7 +36,7 @@ ingestion:
 
   cms_part_d:
     source: "local"
-    sample_fraction: 0.2
+    sample_fraction: 0.02
     cache_dir: "/app/data/cms_part_d"
     delete_raw_after_sampling: true
     files: []

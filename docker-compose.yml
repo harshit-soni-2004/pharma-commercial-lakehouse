@@ -21,7 +21,7 @@ services:
   minio:
     image: cgr.dev/chainguard/minio:latest
     container_name: lakehouse-minio
-    mem_limit: 384m
+    mem_limit: 512m
     user: "0:0"
     command: server /data --console-address ":9001"
     environment:
@@ -61,7 +61,7 @@ services:
       context: .
       dockerfile: infra/spark/Dockerfile
     container_name: lakehouse-spark-master
-    mem_limit: 1280m
+    mem_limit: 1664m
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
     environment:
       SPARK_DAEMON_MEMORY: 256m

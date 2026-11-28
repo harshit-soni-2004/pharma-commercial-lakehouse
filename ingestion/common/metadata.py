@@ -1,4 +1,4 @@
-"""Bronze metadata, deterministic row hashing, and idempotent Delta MERGE helpers."""
+"""Bronze metadata, deterministic row hashing, and idempotent left-anti append helpers."""
 
 from __future__ import annotations
 
@@ -52,30 +52,28 @@ def merge_into_bronze(
     target_path: str,
     dedupe_key: str = "_row_hash",
 ) -> dict[str, int]:
-    """Deduplicate incoming batch on _row_hash and perform idempotent Delta MERGE (insert-only)."""
+    """Deduplicate incoming batch on _row_hash, left-anti join against target keys, and append."""
     deduped_df = df.dropDuplicates([dedupe_key])
-    incoming_count = deduped_df.count()
 
     if not DeltaTable.isDeltaTable(spark, target_path):
         deduped_df.write.format("delta").mode("overwrite").save(target_path)
         after_count = spark.read.format("delta").load(target_path).count()
         return {
-            "incoming_deduped": incoming_count,
+            "incoming_deduped": after_count,
             "inserted": after_count,
             "total_after": after_count,
         }
 
-    target_dt = DeltaTable.forPath(spark, target_path)
-    before_count = target_dt.toDF().count()
-    (
-        target_dt.alias("t")
-        .merge(deduped_df.alias("s"), f"t.{dedupe_key} = s.{dedupe_key}")
-        .whenNotMatchedInsertAll()
-        .execute()
-    )
+    existing_keys = spark.read.format("delta").load(target_path).select(dedupe_key)
+    before_count = existing_keys.count()
+    new_rows_df = deduped_df.join(existing_keys, on=dedupe_key, how="left_anti")
+
+    # Materialize count of genuinely new rows before appending to avoid double-scan
+    new_rows_df.write.format("delta").mode("append").save(target_path)
     after_count = spark.read.format("delta").load(target_path).count()
+    inserted = after_count - before_count
     return {
-        "incoming_deduped": incoming_count,
-        "inserted": after_count - before_count,
+        "incoming_deduped": deduped_df.count(),
+        "inserted": inserted,
         "total_after": after_count,
     }
