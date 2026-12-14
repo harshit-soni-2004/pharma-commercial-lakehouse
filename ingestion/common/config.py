@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
-from pyspark.sql.types import StringType, StructField, StructType
+
+if TYPE_CHECKING:
+    from pyspark.sql.types import StructType
 
 CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/app/config"))
 
@@ -30,4 +32,6 @@ def load_schemas_config() -> dict[str, Any]:
 
 def build_string_struct_type(columns: list[str]) -> StructType:
     """Build an explicit all-StringType Spark StructType (no inferSchema)."""
+    from pyspark.sql.types import StringType, StructField, StructType
+
     return StructType([StructField(col_name, StringType(), nullable=True) for col_name in columns])

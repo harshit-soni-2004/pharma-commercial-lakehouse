@@ -9,40 +9,45 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
-from delta.tables import DeltaTable
-from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
-from pyspark.sql.types import StringType, StructField, StructType
 
 from ingestion.common.config import load_pipeline_config
 from ingestion.common.logging_utils import get_logger, log_event
-from ingestion.common.metadata import add_bronze_metadata, merge_into_bronze
-from ingestion.common.spark_session import get_spark_session
+
+if TYPE_CHECKING:
+    from pyspark.sql import SparkSession
 
 logger = get_logger("openfda.faers")
 
-FAERS_RAW_SCHEMA = StructType(
-    [
-        StructField("safetyreportid", StringType(), nullable=False),
-        StructField("receivedate", StringType(), nullable=False),
-        StructField("raw_json", StringType(), nullable=False),
-    ]
-)
-
-WATERMARK_SCHEMA = StructType(
-    [
-        StructField("source_name", StringType(), nullable=False),
-        StructField("last_ingested_date", StringType(), nullable=False),
-        StructField("last_batch_id", StringType(), nullable=False),
-        StructField("records_ingested", StringType(), nullable=False),
-        StructField("updated_at", StringType(), nullable=False),
-    ]
-)
-
 SOURCE_NAME = "openfda_faers"
+
+
+def _get_faers_raw_schema():
+    from pyspark.sql.types import StringType, StructField, StructType
+
+    return StructType(
+        [
+            StructField("safetyreportid", StringType(), nullable=False),
+            StructField("receivedate", StringType(), nullable=False),
+            StructField("raw_json", StringType(), nullable=False),
+        ]
+    )
+
+
+def _get_watermark_schema():
+    from pyspark.sql.types import StringType, StructField, StructType
+
+    return StructType(
+        [
+            StructField("source_name", StringType(), nullable=False),
+            StructField("last_ingested_date", StringType(), nullable=False),
+            StructField("last_batch_id", StringType(), nullable=False),
+            StructField("records_ingested", StringType(), nullable=False),
+            StructField("updated_at", StringType(), nullable=False),
+        ]
+    )
 
 
 def require_api_key() -> str:
@@ -143,6 +148,32 @@ def request_with_backoff(
     raise RuntimeError(f"openFDA API failed after {retry_attempts} retries for {redact_secrets(url, api_key)}")
 
 
+def fetch_data_coverage_end(
+    session: requests.Session,
+    base_url: str,
+    api_key: str,
+    timeout_seconds: int = 30,
+) -> tuple[str | None, str | None]:
+    """Fetch (max_receivedate, meta_last_updated) as YYYYMMDD so watermark never advances past real coverage."""
+    url = f"{base_url}?api_key={api_key}&sort=receivedate:desc&limit=1"
+    resp = request_with_backoff(
+        session=session,
+        url=url,
+        params=None,
+        api_key=api_key,
+        retry_attempts=3,
+        backoff_seconds=1.0,
+        timeout_seconds=timeout_seconds,
+    )
+    if resp is None:
+        return None, None
+    payload = resp.json()
+    meta_date = payload.get("meta", {}).get("last_updated", "").replace("-", "").strip() or None
+    results = payload.get("results", [])
+    max_recv = str(results[0].get("receivedate", "")).strip() if results else None
+    return (max_recv or None), meta_date
+
+
 def fetch_day_window(
     session: requests.Session,
     base_url: str,
@@ -154,9 +185,13 @@ def fetch_day_window(
     retry_attempts: int = 5,
     backoff_seconds: float = 2.0,
     timeout_seconds: int = 30,
-) -> list[dict[str, str]]:
-    """Fetch all FAERS events for a 1-day window using Link/search_after pagination."""
+) -> tuple[list[dict[str, str]], int]:
+    """Fetch all FAERS events for a 1-day window using Link/search_after pagination.
+
+    Returns (records, api_meta_total).
+    """
     records: list[dict[str, str]] = []
+    api_total = 0
     search_q = build_window_query(day_str, drugs)
     next_url: str | None = f"{base_url}?api_key={api_key}&search={search_q}&limit={page_limit}"
 
@@ -174,6 +209,8 @@ def fetch_day_window(
         if resp is None:
             break
         payload = resp.json()
+        if api_total == 0:
+            api_total = int(payload.get("meta", {}).get("results", {}).get("total", 0))
         for item in payload.get("results", []):
             report_id = str(item.get("safetyreportid", "")).strip()
             recv_date = str(item.get("receivedate", day_str)).strip()
@@ -187,7 +224,7 @@ def fetch_day_window(
                 )
         next_url = parse_next_link(resp.headers.get("Link"))
 
-    return records
+    return records, api_total
 
 
 def compute_date_windows(
@@ -195,10 +232,14 @@ def compute_date_windows(
     start_date: str,
     end_date: str,
     lookback_days: int,
+    meta_last_updated: str | None = None,
 ) -> list[str]:
-    """Compute list of YYYYMMDD 1-day windows with lookback overlap."""
+    """Compute list of YYYYMMDD 1-day windows with lookback overlap, clamped to meta.last_updated."""
     start_dt = datetime.strptime(start_date, "%Y%m%d").date()
     end_dt = datetime.strptime(end_date, "%Y%m%d").date()
+    if meta_last_updated:
+        pub_dt = datetime.strptime(meta_last_updated, "%Y%m%d").date()
+        end_dt = min(end_dt, pub_dt)
 
     if last_ingested_date:
         wm_dt = datetime.strptime(last_ingested_date, "%Y%m%d").date()
@@ -215,6 +256,9 @@ def compute_date_windows(
 
 
 def read_watermark(spark: SparkSession, watermark_path: str, source_name: str = SOURCE_NAME) -> str | None:
+    from delta.tables import DeltaTable
+    from pyspark.sql import functions as F
+
     if not DeltaTable.isDeltaTable(spark, watermark_path):
         return None
     df = spark.read.format("delta").load(watermark_path).filter(F.col("source_name") == source_name)
@@ -230,6 +274,8 @@ def update_watermark(
     records_ingested: int,
     source_name: str = SOURCE_NAME,
 ) -> None:
+    from delta.tables import DeltaTable
+
     row = [
         (
             source_name,
@@ -239,7 +285,7 @@ def update_watermark(
             datetime.utcnow().isoformat(),
         )
     ]
-    wm_df = spark.createDataFrame(row, schema=WATERMARK_SCHEMA)
+    wm_df = spark.createDataFrame(row, schema=_get_watermark_schema())
     if not DeltaTable.isDeltaTable(spark, watermark_path):
         wm_df.write.format("delta").mode("overwrite").save(watermark_path)
         return
@@ -254,6 +300,9 @@ def update_watermark(
 
 
 def main() -> None:
+    from ingestion.common.metadata import add_bronze_metadata, merge_into_bronze
+    from ingestion.common.spark_session import get_spark_session
+
     parser = argparse.ArgumentParser(description="Incremental openFDA FAERS ingestion")
     parser.add_argument(
         "--fail-after-windows",
@@ -283,27 +332,41 @@ def main() -> None:
     total_inserted = 0
 
     try:
+        max_receivedate, meta_last_updated = fetch_data_coverage_end(
+            session=session,
+            base_url=faers_cfg["base_url"],
+            api_key=api_key,
+            timeout_seconds=int(faers_cfg.get("timeout_seconds", 30)),
+        )
+        coverage_cap = (
+            min(max_receivedate, meta_last_updated)
+            if (max_receivedate and meta_last_updated)
+            else (max_receivedate or meta_last_updated)
+        )
         last_wm = read_watermark(spark, watermark_path)
         windows = compute_date_windows(
             last_ingested_date=last_wm,
             start_date=str(faers_cfg["start_date"]),
             end_date=str(faers_cfg["end_date"]),
             lookback_days=int(faers_cfg.get("lookback_days", 7)),
+            meta_last_updated=coverage_cap,
         )
         log_event(
             logger,
             "Starting openFDA FAERS ingestion",
+            max_receivedate=max_receivedate,
+            meta_last_updated=meta_last_updated,
+            coverage_cap=coverage_cap,
             last_watermark=last_wm,
             window_count=len(windows),
-            first_window=windows[0] if windows else None,
-            last_window=windows[-1] if windows else None,
+            windows=windows,
         )
 
         for idx, day_str in enumerate(windows, start=1):
             if args.fail_after_windows > 0 and idx > args.fail_after_windows:
                 raise RuntimeError(f"Simulated mid-batch failure before window {day_str}")
 
-            records = fetch_day_window(
+            records, api_total = fetch_day_window(
                 session=session,
                 base_url=faers_cfg["base_url"],
                 day_str=day_str,
@@ -318,7 +381,7 @@ def main() -> None:
 
             inserted = 0
             if records:
-                raw_df = spark.createDataFrame(records, schema=FAERS_RAW_SCHEMA)
+                raw_df = spark.createDataFrame(records, schema=_get_faers_raw_schema())
                 enriched_df = add_bronze_metadata(
                     raw_df,
                     source_file=f"openfda_faers_{day_str}.json",
@@ -335,6 +398,7 @@ def main() -> None:
                 logger,
                 "Completed FAERS window and updated watermark",
                 window=day_str,
+                api_meta_total=api_total,
                 fetched=len(records),
                 inserted=inserted,
             )

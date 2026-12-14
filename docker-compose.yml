@@ -84,7 +84,7 @@ services:
       context: .
       dockerfile: infra/spark/Dockerfile
     container_name: lakehouse-spark-worker
-    mem_limit: 1536m
+    mem_limit: 1792m
     depends_on:
       spark-master:
         condition: service_healthy
