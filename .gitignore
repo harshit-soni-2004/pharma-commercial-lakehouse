@@ -34,6 +34,7 @@ data/
 *.csv
 *.parquet
 *.jar
+*.zip
 mlruns/
 dagster_home/
 spark-warehouse/
