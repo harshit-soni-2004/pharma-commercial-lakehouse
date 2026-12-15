@@ -90,9 +90,17 @@ DOSAGE_FORM_RE = re.compile(
     r"ORAL|TABLET|CAPSULE|EXTENDED|RELEASE|DELAYED|CHEWABLE|DISINTEGRATING|"
     r"INJECTION|INJECTABLE|SOLUTION|SUSPENSION|INHALATION|INHALER|METERED|DOSE|SPRAY|"
     r"NASAL|TOPICAL|CREAM|OINTMENT|PATCH|TRANSDERMAL|SYSTEM|DRY|POWDER|PREFILLED|"
-    r"SYRINGE|PEN|AUTO-INJECTOR|24 HR|12 HR|72 HR|DR|ER|XR|SR|XL|HFA|ML|HR|ACTUAT)\b",
+    r"SYRINGE|PEN|AUTO-INJECTOR|SUBLINGUAL|ABUSE-DETERRENT|ABUSE DETERRENT|"
+    r"24 HR|12 HR|72 HR|DR|ER|XR|SR|XL|HFA|ML|HR|ACTUAT)\b",
     re.IGNORECASE,
 )
+
+# Deliberate generic/synonym mappings (documented in docs/DECISIONS.md)
+INGREDIENT_SYNONYMS = {
+    "ALENDRONIC ACID": "ALENDRONATE",
+    "VALPROIC ACID": "DIVALPROEX",
+    "CEFTRIAXONE": "CEFTRIAXONE",
+}
 
 
 def normalize_state_py(val: str | None) -> str | None:
@@ -164,6 +172,7 @@ def normalize_drug_ingredient_py(drug_name: str | None) -> str | None:
         # Re-check single-word brand if multi-token didn't match
         if candidate not in BRAND_TO_GENERIC.values() and tokens[0] in BRAND_TO_GENERIC:
             candidate = BRAND_TO_GENERIC[tokens[0]]
+        candidate = INGREDIENT_SYNONYMS.get(candidate, candidate)
         normalized_parts.append(candidate)
 
     if not normalized_parts:

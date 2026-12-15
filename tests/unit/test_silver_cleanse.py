@@ -64,4 +64,9 @@ def test_drug_ingredient_normalization() -> None:
         )
         == "FLUTICASONE"
     )
+    assert normalize_drug_ingredient_py("Alendronic acid 10 MG Oral Tablet") == "ALENDRONATE"
+    assert (
+        normalize_drug_ingredient_py("buprenorphine 2 MG / naloxone 0.5 MG Sublingual Tablet")
+        == "BUPRENORPHINE / NALOXONE"
+    )
     assert normalize_drug_ingredient_py(None) is None

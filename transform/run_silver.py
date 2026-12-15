@@ -188,7 +188,7 @@ def process_synthea_tables(
         med_clean,
         reject_condition=F.col("patient_id").isNull() | F.col("encounter_id").isNull() | F.col("description").isNull(),
         reject_reason_col=F.lit("null_patient_encounter_or_description"),
-        dedupe_keys=["patient_id", "encounter_id", "code", "start_ts"],
+        dedupe_keys=["patient_id", "encounter_id", "code", "start_ts", "stop_ts", "dispenses", "base_cost"],
         dedupe_order_cols=[F.col("_ingest_ts").desc()],
         table_name="synthea_medications",
         rejected_base_path=rejected_base,
@@ -407,6 +407,14 @@ def process_faers_tables(
     return accounting
 
 
+EXPECTED_NOT_PART_D_KEYWORDS = (
+    "ACETAMINOPHEN", "ASPIRIN", "IBUPROFEN", "CISPLATIN", "PACLITAXEL",
+    "ETOPOSIDE", "EPOETIN", "INSULIN", "DOCETAXEL", "CARBOPLATIN",
+    "HEPARIN", "PROPOFOL", "ONDANSETRON", "DIPHENHYDRAMINE", "LORATADINE",
+    "FERROUS", "DEXAMETHASONE", "VANCOMYCIN", "MORPHINE", "MIDAZOLAM",
+)
+
+
 def report_drug_match_rate(spark: SparkSession, silver: str) -> dict[str, object]:
     syn_meds = spark.read.format("delta").load(f"{silver}/synthea_medications").select(
         "description", "drug_ingredient_norm"
@@ -424,25 +432,41 @@ def report_drug_match_rate(spark: SparkSession, silver: str) -> dict[str, object
     ).distinct()
     total_syn = distinct_syn.count()
     matched_syn = distinct_syn.join(cms_drugs, on="drug_ingredient_norm", how="inner").count()
-    match_rate = round((matched_syn / total_syn) * 100, 2) if total_syn else 0.0
+    distinct_match_rate = round((matched_syn / total_syn) * 100, 2) if total_syn else 0.0
 
-    unmatched_top15 = [
-        (r["description"], r["drug_ingredient_norm"], r["cnt"])
-        for r in (
-            syn_meds.join(cms_drugs, on="drug_ingredient_norm", how="left_anti")
-            .groupBy("description", "drug_ingredient_norm")
-            .count()
-            .withColumnRenamed("count", "cnt")
-            .orderBy(F.col("cnt").desc())
-            .limit(15)
-            .collect()
-        )
-    ]
+    total_rows = syn_meds.count()
+    matched_rows = syn_meds.join(cms_drugs, on="drug_ingredient_norm", how="inner").count()
+    weighted_match_rate = round((matched_rows / total_rows) * 100, 2) if total_rows else 0.0
+
+    unmatched_all = (
+        syn_meds.join(cms_drugs, on="drug_ingredient_norm", how="left_anti")
+        .groupBy("description", "drug_ingredient_norm")
+        .count()
+        .withColumnRenamed("count", "cnt")
+        .orderBy(F.col("cnt").desc())
+        .collect()
+    )
+    expected_not_part_d = []
+    fixable_unmatched = []
+    for r in unmatched_all:
+        norm = r["drug_ingredient_norm"] or ""
+        entry = (r["description"], norm, r["cnt"])
+        if any(k in norm for k in EXPECTED_NOT_PART_D_KEYWORDS):
+            if len(expected_not_part_d) < 10:
+                expected_not_part_d.append(entry)
+        else:
+            if len(fixable_unmatched) < 10:
+                fixable_unmatched.append(entry)
+
     return {
         "distinct_synthea_ingredients": total_syn,
         "matched_to_cms": matched_syn,
-        "match_rate_pct": match_rate,
-        "top_15_unmatched": unmatched_top15,
+        "distinct_match_rate_pct": distinct_match_rate,
+        "total_medication_rows": total_rows,
+        "matched_medication_rows": matched_rows,
+        "weighted_match_rate_pct": weighted_match_rate,
+        "expected_not_part_d_top10": expected_not_part_d,
+        "fixable_unmatched_top10": fixable_unmatched,
     }
 
 
