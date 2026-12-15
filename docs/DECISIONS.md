@@ -52,6 +52,17 @@ This document logs all key technical decisions, tradeoffs, and any deviations fr
 - **Decision:** Clamp `compute_date_windows()` to `min(max_receivedate, meta_last_updated)` using `sort=receivedate:desc&limit=1` rather than `meta.last_updated` alone.
 - **Rationale:** Verified live that `meta.last_updated` (`2026-10-28`) can be weeks ahead of actual `max(receivedate)` (`20260930`). Clamping to real data coverage prevents `404` windows from advancing the watermark past unpublished FAERS dates.
 
+## 10. Phase 3 Silver Cleansing, Drug Normalization & SCD Type 2
+- **ZIP & State Rules:** `normalize_zip_py` returns `NULL` (counted in `null_zip_kept`) when invalid and never `'00000'`; 4-digit ZIPs missing a leading zero are restored **only** for known leading-zero states/territories (`CT, MA, ME, NH, NJ, PR, RI, VI, VT`). `normalize_state_py` validates against an explicit set of 50 US states + `DC, PR, VI, GU, AS, MP`.
+- **Rejected vs. Kept-with-Null Accounting:** Null/empty business keys (`patient_id`, `provider_id`, `encounter_id`, `claim_id`, `safetyreportid`) or invalid 10-digit `npi` / negative CMS metrics are **rejected** to `s3a://silver/_rejected/<table>` with `_reject_reason`; invalid optional fields (`zip`, `state`, optional dates) are **kept with `NULL`** and counted. Every table enforces `input_rows == output_rows + rejected_rows + deduped_rows`.
+- **Drug Normalization:** `normalize_drug_ingredient_py` strips duration prefixes (`12/24/72 HR`), dosage/form tokens (`MG/ML`, `ACTUAT`, etc. without splitting `/` inside unit ratios), salts (`HYDROCHLORIDE`, `BITARTRATE`, etc.), and maps common brand names to generic active ingredients without forcing unknown matches.
+- **FAERS Table Split:** Latest revision per `safetyreportid` (`safetyreportversion` desc, `receipt_date` desc, `_ingest_ts` desc) feeds `silver/faers_events`, `silver/faers_drugs`, and `silver/faers_reactions`.
+- **SCD Type 2 (`dim_prescriber`, `dim_patient`, `dim_provider_clinical`):**
+  - Initial Synthea snapshot uses fixed `effective_from = 1900-01-01`; CMS `dim_prescriber` collapses to 1 row per `(npi, data_year)` by highest claim volume (`Tot_Clms`), applied sequentially `2022-01-01` then `2023-01-01`.
+  - **Approximations & Absent NPIs:** Yearly `YYYY-01-01` effective dates are approximations for annual CMS releases, and an NPI absent in 2023 keeps its 2022 version as `is_current = true` (absence in a Part D sample year does not imply retirement).
+  - **Late-Arriving Data:** `reconcile_scd2_timeline` sorts all versions per business key chronologically, collapses consecutive identical `row_hash` rows, and recomputes `[effective_from, effective_to)` and `is_current` atomically via Delta `MERGE`, supporting late batches before, between, and after existing versions idempotently.
+- **Silver Memory Limits:** Raised `minio` to `640m`, `spark-master` to `1792m`, and `spark-worker` to `2048m` (total always-on `7.50 GiB` on `8.7 GiB` Docker VM) after Silver peaked at `96.3%` / `96.0%` / `85.1%` under the tighter limits.
+
 ## 7. Source Linkage, Conformed Dimensions & Known Limitations
 - **No Provider Join Across Sources:** Synthea `provider_id` values are synthetic UUIDs and do **not** join to CMS Medicare Part D `Prscrbr_NPI`. Therefore, Gold models keep two distinct provider dimensions: `dim_provider_clinical` (from Synthea) and `dim_prescriber` (from CMS NPI).
 - **Conformed Dimensions Only:** Cross-source linkage is strictly via **Drug** (normalized generic name) and **Geography** (US state abbreviation).
